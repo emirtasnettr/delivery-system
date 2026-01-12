@@ -1,0 +1,345 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  CUSTOMER
+  COURIER
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  CORPORATE
+}
+
+enum CompanyType {
+  SOLE_PROPRIETORSHIP
+  LIMITED_COMPANY
+  JOINT_STOCK_COMPANY
+}
+
+enum DeliveryStatus {
+  PLANNED
+  ASSIGNED_TO_COURIER
+  GOING_TO_SENDER
+  GOING_TO_RECEIVER
+  DELIVERED
+  CANCELLED
+}
+
+enum PackageType {
+  CREDIT_10000
+  CREDIT_25000
+  CREDIT_50000
+}
+
+enum PackageRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  UNPAID
+}
+
+enum PaymentMethod {
+  CREDIT
+  BANK_TRANSFER
+  CURRENT_ACCOUNT
+}
+
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  password        String
+  role            UserRole
+  menuPermissions Json?    // Admin menu permissions: { "menuKey": true/false }
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Customer specific
+  customer Customer?
+
+  // Courier specific
+  courier Courier?
+
+  // Notifications
+  notifications Notification[]
+
+  @@map("users")
+}
+
+model Customer {
+  id        String       @id @default(cuid())
+  userId    String       @unique
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      CustomerType
+  isActive  Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  // Individual fields
+  fullName     String?
+  phone        String?
+  
+  // Corporate fields
+  companyType  CompanyType?
+  companyName  String?
+  taxOffice    String?
+  taxNumber    String?
+  authorizedPersonName    String?
+  authorizedPersonPhone   String?
+  authorizedPersonEmail   String?
+
+  // Credit system
+  creditEnabled    Boolean   @default(false)
+  creditBalance    Decimal   @default(0) @db.Decimal(10, 2)
+  creditSpent      Decimal   @default(0) @db.Decimal(10, 2)
+
+  // Current account system
+  currentAccountEnabled Boolean @default(false)
+
+  // Relations
+  addresses    Address[]
+  deliveries   Delivery[]
+  invoices     Invoice[]
+  packages     PackageRequest[]
+  currentAccountPayments CurrentAccountPayment[]
+
+  @@map("customers")
+}
+
+model Address {
+  id          String   @id @default(cuid())
+  customerId  String
+  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  title       String
+  addressLine String
+  district    String
+  city        String   @default("İstanbul")
+  postalCode  String?
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  senderDeliveries   Delivery[] @relation("SenderAddress")
+  receiverDeliveries Delivery[] @relation("ReceiverAddress")
+
+  @@map("addresses")
+}
+
+model District {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  deliveryFee     Decimal  @db.Decimal(10, 2) // Deprecated - kept for backward compatibility
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  fromPrices      DistrictPrice[] @relation("FromDistrict")
+  toPrices        DistrictPrice[] @relation("ToDistrict")
+
+  @@map("districts")
+}
+
+model DistrictPrice {
+  id              String   @id @default(cuid())
+  fromDistrictId  String
+  fromDistrict    District @relation("FromDistrict", fields: [fromDistrictId], references: [id], onDelete: Cascade)
+  toDistrictId    String
+  toDistrict      District @relation("ToDistrict", fields: [toDistrictId], references: [id], onDelete: Cascade)
+  price           Decimal  @db.Decimal(10, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([fromDistrictId, toDistrictId])
+  @@map("district_prices")
+}
+
+model Delivery {
+  id                    String         @id @default(cuid())
+  customerId            String
+  customer              Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  courierId             String?
+  courier               Courier?       @relation(fields: [courierId], references: [id], onDelete: SetNull)
+  invoiceId             String?
+  invoice               Invoice?       @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  
+  // Addresses
+  senderAddressId       String?
+  senderAddress         Address?       @relation("SenderAddress", fields: [senderAddressId], references: [id], onDelete: SetNull)
+  receiverAddressId     String?
+  receiverAddress       Address?       @relation("ReceiverAddress", fields: [receiverAddressId], references: [id], onDelete: SetNull)
+  
+  // Manual addresses (if not using saved address)
+  senderAddressLine     String
+  senderDistrict        String
+  senderCity            String         @default("İstanbul")
+  senderPhone           String
+  senderName            String
+  
+  receiverAddressLine   String
+  receiverDistrict      String
+  receiverCity          String         @default("İstanbul")
+  receiverPhone         String
+  receiverName          String
+
+  // Delivery details
+  status                DeliveryStatus @default(PLANNED)
+  estimatedDeliveryTime DateTime?
+  deliveryFee           Decimal        @db.Decimal(10, 2)
+  paymentMethod         PaymentMethod  @default(BANK_TRANSFER)
+  weight                String?        // UP_TO_5KG, UP_TO_10KG, UP_TO_20KG, OVER_50KG
+  vehicleType           String?        // MOTORCYCLE, CAR
+  packageContent        String?        // Gönderi içeriği (zorunlu, min 10 karakter)
+  description           String?
+  cancellationReason    String?
+  
+  // Timestamps
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+  assignedAt            DateTime?
+  deliveredAt           DateTime?
+
+  // Relations
+  earnings              Earnings[]
+
+  @@map("deliveries")
+}
+
+model Courier {
+  id                  String      @id @default(cuid())
+  userId              String      @unique
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName            String
+  phone               String
+  isActive            Boolean     @default(true)
+  earningsPercentage  Decimal     @default(50) @db.Decimal(5, 2) // Percentage (0-100), default 50%
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  // Relations
+  deliveries      Delivery[]
+  bankAccounts    BankAccount[]
+  earnings        Earnings[]
+
+  @@map("couriers")
+}
+
+model BankAccount {
+  id        String   @id @default(cuid())
+  courierId String
+  courier   Courier  @relation(fields: [courierId], references: [id], onDelete: Cascade)
+  bankName  String
+  iban      String
+  accountHolderName String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("bank_accounts")
+}
+
+model Earnings {
+  id          String        @id @default(cuid())
+  courierId   String
+  courier     Courier       @relation(fields: [courierId], references: [id], onDelete: Cascade)
+  deliveryId  String        @unique
+  delivery    Delivery      @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  amount      Decimal       @db.Decimal(10, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  paidAt      DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@map("earnings")
+}
+
+enum NotificationType {
+  INVOICE_CREATED
+  DELIVERY_ASSIGNED
+  DELIVERY_STATUS_CHANGED
+}
+
+enum NotificationStatus {
+  UNREAD
+  READ
+  DISMISSED
+}
+
+model Invoice {
+  id            String      @id @default(cuid())
+  customerId    String
+  customer      Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  invoiceNumber String      @unique
+  amount        Decimal     @db.Decimal(10, 2)
+  filePath      String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  // Relations
+  deliveries    Delivery[]
+  notifications Notification[]
+
+  @@map("invoices")
+}
+
+model Notification {
+  id        String            @id @default(cuid())
+  userId    String
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  status    NotificationStatus @default(UNREAD)
+  title     String
+  message   String
+  link      String?           // Link to related page (e.g., /dashboard/invoices/:id)
+  invoiceId String?
+  invoice   Invoice?          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  readAt    DateTime?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@map("notifications")
+}
+
+model PackageRequest {
+  id          String              @id @default(cuid())
+  customerId  String
+  customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  packageType PackageType
+  status      PackageRequestStatus @default(PENDING)
+  creditAmount Decimal            @db.Decimal(10, 2)
+  bonusAmount  Decimal            @db.Decimal(10, 2)
+  notes       String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  approvedAt  DateTime?
+
+  @@map("package_requests")
+}
+
+model CurrentAccountPayment {
+  id          String   @id @default(cuid())
+  customerId  String
+  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  amount      Decimal  @db.Decimal(10, 2)
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("current_account_payments")
+}
